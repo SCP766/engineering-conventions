@@ -68,6 +68,29 @@ these areas — don't wait to be reminded.
 3. If a task spans layers (e.g. "add an order endpoint and the page for it", or "change the check-in protocol on the beacon, app and API"), load the file for every layer it touches.
 4. **Reviewing existing code** — any review, not only one labelled "security": load `references/security-owasp.md` **in addition to** the layer file(s), plus the security detail file(s) it routes to. Use each file's **Flags** lists as checklists, then the consolidated checklist in `security-owasp.md` §3. Tag security findings with their OWASP ID (e.g. `A01 / API1`). Write the findings as in [Review output](#review-output).
 
+### Offensive security — authorized penetration testing (cyber branch only)
+
+Everything above is **build-time, defensive** work: how the house builds and
+reviews its own code. Running an **authorized penetration test** against a
+target — driving Kali tooling to scan, enumerate, discover, and (where in
+scope) exploit, then writing it up — is a different job with its own rails,
+and it lives in a self-contained skill under `pentest-kali/`.
+
+- **This section exists only on the `cyber` branch and must never be merged to
+  `main`.** It is not part of the loaded skill in an ordinary session. The
+  defensive conventions above stand on their own without it.
+- When, and only when, the task is to run an authorized pentest on an in-scope,
+  **local/staging** target, load `pentest-kali/SKILL.md` and follow its
+  authorization gate first, then its per-phase reference files. Do not pre-load
+  the phase files; the entry point routes to them.
+- It does not replace the defensive files: a finding still maps to the OWASP IDs
+  in `references/security-owasp.md` §4, and the remediation a report recommends
+  is the defensive convention from the matching `references/security-*.md` file.
+- The Environment Restrictions in `~/.claude/CLAUDE.md` still bind every command
+  it issues — local/staging only, no public or production targets, nothing
+  destructive, exploitation and credential attacks only when the rules of
+  engagement explicitly permit.
+
 ### Review output
 
 Every review (code, security, design) reports findings the same way:

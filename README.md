@@ -92,7 +92,24 @@ templates/worst-case-data.md values that break UI, copied into web and Flutter t
 scripts/                    check-refs.mjs, contrast.mjs (+ tests), pull-hig.mjs
 evals/                      behaviour cases and trigger queries
 docs/images/                the illustrations in this README
+pentest-kali/               authorized-pentest skill (cyber branch only — see below)
 ```
+
+## Offensive security (cyber branch only)
+
+> This section and the `pentest-kali/` folder exist **only on the `cyber`
+> branch and are never merged to `main`.** On `main` the skill is purely
+> defensive, build-time conventions; nothing below ships there or loads in an
+> ordinary session.
+
+`pentest-kali/` is a self-contained skill for running an **authorized**
+penetration test with standard Kali tooling (nmap, ffuf, nuclei, sqlmap,
+Ghidra, Metasploit), kept apart from the defensive `references/` tree. Its
+`pentest-kali/SKILL.md` holds an authorization gate that runs first, then
+routes per phase (recon, web/service enumeration, vuln intel, discovery,
+fuzzing/RE, exploitation, reporting). `SKILL.md` links to it from one quiet
+routing block. It ships scope-empty and local/staging-only, and every command
+it issues is still bound by the Environment Restrictions in `global/CLAUDE.md`.
 
 ## Apple's Human Interface Guidelines
 

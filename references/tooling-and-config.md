@@ -44,6 +44,10 @@ runs this first, and the README names it.
 A check never modifies files. Fixing (`ruff format`, `eslint --fix`,
 `dotnet format`, `gofmt -w`, `ktlintFormat`, `dart format .`) is a separate `fix`/`format` command.
 
+`check` stays under 5 minutes. Slower kinds of tests get their own commands
+next to it (`test:smoke`, `test:contract`, `test:e2e`, `test:fuzz`,
+`test:perf`, `test:mutation`) and run at the stages in `testing.md` §2.
+
 In a monorepo, each package (`backend/`, `web/`, `mobile/`, `firmware/`…)
 keeps its own stack's tooling and config exactly as if it were its own repo;
 the root holds only the `Taskfile.yml` that fans out, the shared

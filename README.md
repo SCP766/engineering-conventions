@@ -81,6 +81,7 @@ references/                 one file per area; loaded only when the task needs i
   contracts-solidity.md     Solidity + Foundry, OpenZeppelin, deploy keys, indexing, wagmi dApps, OWASP SC Top 10
   firmware-esp-idf.md       ESP-IDF, NVS, Secure Boot, GATT, OWASP IoT Top 10
   security-*.md             OWASP entry point and detail files (see above)
+  testing.md                every kind of test and where it runs; smoke, contract, fuzz, load, mutation, visual
   debugging.md, tooling-and-config.md, git-and-release.md
   product-analytics.md      analytics entry point: workflow, contracts, where the pieces live, privacy
   analytics-*.md            business events and outbox, process mining, providers, infrastructure
@@ -136,7 +137,7 @@ Tests: `node --test scripts/*.test.mjs`.
 
 ## Evals
 
-`evals/` holds twelve behaviour cases in the `claude plugin eval` format, plus 35 trigger queries for tuning the skill description. [`evals/README.md`](evals/README.md) explains how to run them and what each run costs. Eval runs are billed to your account, and the judge is most of the cost.
+`evals/` holds thirteen behaviour cases in the `claude plugin eval` format, plus 36 trigger queries for tuning the skill description. [`evals/README.md`](evals/README.md) explains how to run them and what each run costs. Eval runs are billed to your account, and the judge is most of the cost.
 
 ![With the skill 9 of 11 graders passed, without it 8 of 11; the two with-skill failures were judge truncation and passed on re-run](docs/images/eval-results.svg)
 

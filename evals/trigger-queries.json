@@ -1,5 +1,6 @@
 [
   {"query": "add an endpoint to our FastAPI app that lists invoices for the logged-in customer, with cursor pagination", "should_trigger": true},
+  {"query": "our FastAPI service went down after a deploy and nobody noticed for an hour, add smoke tests and something that stops us breaking the mobile app's API contract", "should_trigger": true},
   {"query": "every POST /api/v1/audits is returning 500 on SQL Server since the last deploy, here's the traceback — can you fix it?", "should_trigger": true},
   {"query": "bump the version and write the release notes for the token usage fix", "should_trigger": true},
   {"query": "build a settings page in our vite react app with a dark mode toggle and a compact/cozy table density option", "should_trigger": true},

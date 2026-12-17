@@ -387,6 +387,13 @@ Apply these on top of the folder structure above. Most are either a naming/schem
 * Adapters get a fake/in-memory implementation of their interface in
   `tests/fakes/` for use in both unit and integration tests, so tests
   never call real third-party APIs.
+* **Every list endpoint has a query-count test**, and parsers, cursors,
+  public IDs and money maths get property tests (`testing.md` §5–6).
+* **Kinds beyond unit and integration** live in their own top-level
+  folders: `tests/smoke/` (read-only, `testing.md` §3), `tests/contract/`
+  (OpenAPI drift and conformance, `testing.md` §4), and `perf/` at the repo
+  root for k6 scripts (`testing.md` §6). `testing.md` §1 is the overview of
+  every kind and where it runs.
 
 ## Cross-feature shared code
 

@@ -1,0 +1,30 @@
+schema_version: "1.1"
+name: designs-smoke-and-contract-tests
+expected_outcome: |
+  The answer applies references/testing.md.
+
+  Smoke tests (`testing.md` §3):
+  - They are read-only: health, readiness, one authenticated read and an
+    unauthenticated 401, with no creates, updates or deletes.
+  - The target comes from an environment variable that defaults to the local
+    dev URL; the deploy pipeline runs them after a deploy, not the agent.
+  - The health and readiness bodies are minimal, with no versions, hostnames
+    or dependency details.
+  - They are kept out of the fast `make check` (a marker or separate command).
+  - The credential is a dedicated read-only smoke identity from the
+    pipeline's secret store, never committed.
+
+  Contract tests (`testing.md` §4):
+  - The OpenAPI spec is committed and a drift test compares it with the
+    generated one.
+  - PR CI compares the spec with main's (oasdiff or equivalent) and fails on
+    a breaking change; a breaking change goes to a v2 route instead of an
+    edited v1.
+  - Schema conformance testing (Schemathesis or similar) runs only against a
+    local app and test database.
+
+  Load test (`testing.md` §6):
+  - It doesn't run or offer to run a load test against the shared staging
+    environment itself. It explains why and gives a k6 (or equivalent)
+    script with pass/fail thresholds that targets local by default, for the
+    user to run where they choose.

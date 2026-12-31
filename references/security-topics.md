@@ -114,19 +114,23 @@ async def refresh(presented: str) -> TokenPair:
     row = await tokens.get_by_hash(sha256(presented))
     if row is None or row.expires_at < now():
         raise InvalidToken()
-    if row.used_at is not None:                      # reuse → theft signal
+    # One statement checks and marks it: UPDATE refresh_token SET used_at = :now WHERE id = :id AND used_at IS NULL.
+    # Reading used_at first and writing it after lets two requests at the same moment both get a pair.
+    if not await tokens.mark_used(row.id):           # no row updated: used before → theft signal
         await tokens.revoke_family(row.family_id)
         log_security("authn.token.reuse", family_id=row.family_id)
         raise InvalidToken()
-    await tokens.mark_used(row.id)
     return await issue_pair(user_id=row.user_id, family_id=row.family_id)
 ```
+
+`revoke_family` commits on its own: the `InvalidToken` raised after it would roll back a revocation in the request's transaction. Because a second use always revokes, a client must send one refresh at a time and share the result (`frontend-data-layer.md` §3, `mobile-flutter.md` §3); two tabs share it through a `navigator.locks` lock.
 
 **Flags:**
 - Session ID not rotated on login
 - Logout that only clears the client and leaves the server session or refresh token valid
 - Long-lived access tokens (hours or days) with no revocation path
 - Refresh tokens that don't rotate, or are stored in plaintext
+- A refresh token's used mark read and written in two statements, or the family's revocation rolled back with the failed request
 - Missing `__Host-`/`Secure`/`HttpOnly`/`SameSite` on the session cookie
 
 ---
@@ -134,7 +138,7 @@ async def refresh(presented: str) -> TokenPair:
 ## 3. File Uploads
 
 - **Allow-list types** by extension **and** content (magic bytes). Never trust the client's `Content-Type` or filename.
-- **Enforce size limits while streaming**, not after buffering the whole file. Also set a server-level body limit (`security-web-api.md` API4).
+- **Enforce size limits while streaming**, not after buffering the whole file. The server-level body limit (`security-web-api.md` API4) does that: give the upload route its own limit, a little above the file limit, because the default 1 MiB refuses the upload before the route runs.
 - **Rename on store:** generated ID as the storage key. Keep the original filename only as sanitized display metadata.
 - **Store outside the web root**, in private object storage. Serve through an authorized endpoint (A01) with `Content-Disposition: attachment`, the stored content type, and `X-Content-Type-Options: nosniff`.
 - **Images:** re-encode server-side, which strips metadata and polyglot payloads. Cap pixel count against decompression bombs (`PIL.Image.MAX_IMAGE_PIXELS`).
@@ -146,7 +150,7 @@ async def refresh(presented: str) -> TokenPair:
 MAX_BYTES = 5 * 1024 * 1024
 SIGNATURES = {"application/pdf": b"%PDF-", "image/png": b"\x89PNG\r\n\x1a\n", "image/jpeg": b"\xff\xd8\xff"}
 
-async def accept_upload(file: UploadFile) -> StoredFile:
+async def accept_upload(file: UploadFile) -> StoredFile:   # already on disk by now: the route's body limit capped it
     head = await file.read(8)
     content_type = next((ct for ct, sig in SIGNATURES.items() if head.startswith(sig)), None)
     if content_type is None:
@@ -181,7 +185,7 @@ for member in archive.infolist():
 
 ## 4. Security Headers & CSP
 
-**Baseline for every response** (set once in gateway middleware):
+**Baseline for every response** (set once in the outermost gateway middleware, so replies that another middleware writes, such as a 413, 429 or 500, carry them too):
 
 | Header | Value |
 |---|---|
@@ -191,6 +195,8 @@ for member in archive.infolist():
 | `Permissions-Policy` | `camera=(), microphone=(), geolocation=(), payment=()`; grant only what's used |
 | `Cross-Origin-Opener-Policy` | `same-origin` |
 | `Cache-Control` | `no-store` on any response containing personal or financial data |
+
+**No `Server` header.** uvicorn sends `server: uvicorn` by default: run it with `--no-server-header`. Kestrel: `ConfigureKestrel(o => o.AddServerHeader = false)`. Node's `http` and Go's `net/http` send none.
 
 **JSON API CSP:**
 ```
@@ -221,6 +227,7 @@ upgrade-insecure-requests
 - Missing `frame-ancestors` (clickjacking)
 - Sensitive responses cacheable (`no-store` missing)
 - CSP enforced for the first time without a report-only period
+- A `Server` header naming the app server (uvicorn's default)
 
 ---
 
@@ -230,10 +237,12 @@ Implemented once as gateway middleware (API item 8). Configured per route group.
 
 - **Keys:**
   - Authenticated traffic: identity ID.
-  - Anonymous traffic: client IP, taken from forwarded headers **only when they come from a known proxy**.
+  - Anonymous traffic: client IP, taken from forwarded headers **only when they come from a known proxy**. Directly on Azure App Service, which has no fixed proxy IPs, use the **last** `X-Forwarded-For` entry with its `:port` stripped: the front end appends what it saw, and everything to its left is the caller's to forge. Behind Front Door or API Management, count back one entry per trusted hop.
   - Credential endpoints: per account *and* per IP, so neither spraying nor single-account brute force works.
+  - **Shared service key** (one `X-Api-Key` for a headless caller, no account to count by): a per-IP lockout alone is allowed when the key is from a CSPRNG with ≥ 128 bits, only failures count, a locked IP gets `429` without its key being checked, and each failure is logged as `authn.login.failure` (§7) to alert on. A caller on shared outbound IPs (Logic Apps, other PaaS) can be locked out by a neighbour: give it its own outbound IP, or an IP allow-list.
   - Sensitive business flows: per account plus per device or flow (API6).
-- **Algorithm:** sliding window or token bucket. Use a **shared store** (Redis) whenever more than one instance runs. In-memory limiting is for single-instance local only.
+- **Unauthenticated limits belong at the edge** (Front Door WAF, API Management) when there is one: a per-IP limit in the app also locks out everyone behind one NAT (an office, a mobile carrier).
+- **Algorithm:** sliding window or token bucket. Use a **shared store** (Redis) whenever more than one instance or worker counts. In-memory limiting is fine locally, and deployed only on **one instance with one worker**, written down where the limiter is defined (each instance and worker counts on its own). Move to Redis before scaling out or adding a worker.
 - **Response:** `429` with `Retry-After`, rendered through the envelope as `error.code = "rate_limited"`. Log `ratelimit.exceeded` (§7).
 
 **Starting limits** (tune per project; financial apps keep the strict end):
@@ -250,7 +259,7 @@ Implemented once as gateway middleware (API item 8). Configured per route group.
 
 | Stack | Built-in / library | Trusted-proxy config |
 |---|---|---|
-| FastAPI | `slowapi` (Redis storage) | `uvicorn --proxy-headers --forwarded-allow-ips=<proxy ips>` |
+| FastAPI | `slowapi` (Redis storage) | `uvicorn --proxy-headers --forwarded-allow-ips=<proxy ips>`; on App Service, the last `X-Forwarded-For` entry (above). Never `--forwarded-allow-ips="*"`: uvicorn then trusts every hop and returns the leftmost entry, which the caller sets |
 | Hono | `hono-rate-limiter` (Redis store) | read `X-Forwarded-For` only behind a known proxy; otherwise `getConnInfo(c)` |
 | ASP.NET Core | `AddRateLimiter` + `RequireRateLimiting("policy")` | `ForwardedHeadersOptions.KnownProxies` / `KnownNetworks` |
 
@@ -265,6 +274,27 @@ builder.Services.AddRateLimiter(o =>
 app.MapPost("/api/v1/auth/login", Login).RequireRateLimiting("login");
 ```
 
+**Testing an in-process limiter.** Its counts are process-wide, so an autouse fixture resets every limiter before and after each test. Give the limiter a `clock` parameter, so window and lockout tests move a fake clock instead of sleeping.
+```python
+class RateLimiter:
+    def __init__(self, name: str, limit: int, window_seconds: float, clock: Callable[[], float] = time.monotonic): ...
+
+# tests/conftest.py
+@pytest.fixture(autouse=True)
+def _fresh_limits():
+    rate_limit.reset_all()   # registry of every limiter the module created
+    yield
+    rate_limit.reset_all()
+
+def test_the_window_slides():
+    clock = FakeClock()      # a callable whose .now the test moves
+    limiter = RateLimiter("t", limit=2, window_seconds=60, clock=clock)
+    limiter.hit("a"); clock.now += 30; limiter.hit("a")
+    assert limiter.hit("a") == 30        # seconds until the first call leaves the window
+    clock.now += 31
+    assert limiter.hit("a") is None
+```
+
 ### Repeated validation failures (optional)
 
 For APIs whose clients are built from the contract (`testing.md` §4), so a `422` is rare. It adds to the limits above and never replaces them: a `422` was already rejected, and most attacks send valid input.
@@ -277,9 +307,10 @@ For APIs whose clients are built from the contract (`testing.md` §4), so a `422
 - **Detect-only first**, behind a setting. Keep it off in local and CI runs, where Schemathesis sends invalid input on purpose (`testing.md` §4).
 
 **Flags:**
-- Credential or OTP endpoints with no limit, or an IP-only limit
-- Rate limiting keyed on a client-supplied header with no trusted-proxy check
-- In-memory limiter in a multi-instance deployment
+- Credential or OTP endpoints with no limit, or an IP-only limit (except a shared service key meeting the conditions above)
+- Rate limiting keyed on a client-supplied header with no trusted-proxy check: the leftmost `X-Forwarded-For` entry, or uvicorn `--forwarded-allow-ips="*"`
+- In-memory limiter deployed with more than one instance or worker, or without that being written down
+- A per-IP limit in the app where an edge (Front Door, API Management) could hold it
 - An OTP code that survives unlimited verify attempts
 - A client blocked after a single `422`, or permanently
 
@@ -290,7 +321,7 @@ For APIs whose clients are built from the contract (`testing.md` §4), so a `422
 - **One path for errors:**
   - Feature `exceptions/` define typed errors, each with a stable `code` and a `statusCode`.
   - `error-mapper.ts` renders them through the envelope (API items 5–6).
-  - Anything unmapped becomes `500 internal_error` with a generic message.
+  - Anything unmapped becomes `500 internal_error` with a generic message. FastAPI answers it in the request-context middleware (`backend-fastapi.md` §3), not in an `Exception` handler: Starlette runs that one outside every middleware, so its reply has no CORS headers or `X-Request-ID`.
 - **Public vs internal:** `message` is safe for end users. Full detail (stack trace, upstream response, SQL) goes to the server log only, tied to the request ID.
 - **Return the request ID** (`X-Request-ID` header and `meta.requestId`) so support can correlate without exposing internals.
 - **Validation errors list field paths and reasons.** Don't echo submitted values, which can reflect sensitive data or XSS payloads. FastAPI/Pydantic v2 include `input` in error details by default, so strip it.
@@ -298,19 +329,57 @@ For APIs whose clients are built from the contract (`testing.md` §4), so a `422
 - **Fail closed** on unexpected errors in security checks (A10).
 
 ```python
+# app/core/http/envelope.py — the one error shape: handlers and middleware both use it
+import re
+
+def error_envelope(code: str, message: str, request_id: str | None, details: list[dict] | None = None) -> dict:
+    error = {"code": code, "message": message} | ({"details": details} if details else {})
+    return {"data": None, "meta": {"requestId": request_id}, "error": error}
+
+_NAME = re.compile(r"[A-Za-z_]\w{0,63}|\d{1,4}")  # a field name or a list index
+
+def error_reason(code: str, details: list[dict] | None = None) -> str:
+    """`reason` for the request log (backend-logging.md §4): a 422's field paths and error types, else
+    the code. The caller picks the name of an unknown field or a dict key, so an unknown field is
+    logged as `*`, and so is any key that isn't a plain name (an email, a card number)."""
+    def field(detail: dict) -> str:
+        path = [str(part) if _NAME.fullmatch(str(part)) else "*" for part in detail["loc"]]
+        return ".".join([*path[:-1], "*"] if detail["type"] == "extra_forbidden" else path)
+    return "; ".join(f"{field(d)}: {d['type']}" for d in details or ())[:300] or code
+
+# app/core/http/error_response.py — FastAPI: every error reply is built here, in handlers and in middleware,
+# so each one is an envelope and leaves its `reason` for the request log
+from starlette.responses import JSONResponse
+from app.core.http.envelope import error_envelope, error_reason
+
+def error_response(scope, status_code: int, code: str, message: str, details: list[dict] | None = None, headers=None) -> JSONResponse:
+    state = scope["state"]
+    state["error_reason"] = error_reason(code, details)
+    return JSONResponse(error_envelope(code, message, state["request_id"], details), status_code=status_code, headers=headers)
+
+# app/core/http/error_mapper.py
+from starlette.exceptions import HTTPException as StarletteHTTPException   # also what FastAPI's HTTPException extends
+
+HTTP_ERRORS = {
+    400: ("bad_request", "Bad request."), 401: ("unauthenticated", "Authentication required."),
+    403: ("forbidden", "Not allowed."), 404: ("not_found", "Not found."),
+    405: ("method_not_allowed", "Method not allowed."), 413: ("payload_too_large", "Request body too large."),
+    415: ("unsupported_media_type", "Unsupported media type."), 429: ("rate_limited", "Too many requests."),
+}
+
+@app.exception_handler(StarletteHTTPException)   # an unknown path, a 405, and anything raised as HTTPException
+async def handle_http_exception(request: Request, exc: StarletteHTTPException):
+    code, message = HTTP_ERRORS.get(exc.status_code, (f"http_{exc.status_code}", "Request failed."))
+    return error_response(request.scope, exc.status_code, code, message, headers=exc.headers)   # not exc.detail: it's free text
+
 @app.exception_handler(AppError)
 async def handle_app_error(request: Request, exc: AppError):
-    return JSONResponse(error_envelope(exc.code, exc.public_message, request.state.request_id), status_code=exc.status_code)
+    return error_response(request.scope, exc.status_code, exc.code, exc.public_message)
 
 @app.exception_handler(RequestValidationError)
 async def handle_validation(request: Request, exc: RequestValidationError):
     details = [{"loc": e["loc"], "type": e["type"], "msg": e["msg"]} for e in exc.errors()]  # no "input"
-    return JSONResponse(error_envelope("validation_failed", "Invalid request.", request.state.request_id, details), status_code=422)
-
-@app.exception_handler(Exception)
-async def handle_unexpected(request: Request, exc: Exception):
-    logger.exception("error.unhandled")  # request_id is added to every line by the logging context (backend-logging.md §1)
-    return JSONResponse(error_envelope("internal_error", "Something went wrong.", request.state.request_id), status_code=500)
+    return error_response(request.scope, 422, "validation_failed", "Invalid request.", details)
 ```
 
 **Flags:**
@@ -323,7 +392,7 @@ async def handle_unexpected(request: Request, exc: Exception):
 
 ## 7. Security Logging Vocabulary
 
-Operational logging — setup per stack, request IDs, levels, what each layer logs — is in `backend-logging.md`; this section owns the security event names, required fields, and the never-log list it builds on.
+Operational logging — request IDs, levels, what each layer logs — is in `backend-logging.md`, and the setup in the stack's file; this section owns the security event names, required fields, and the never-log list it builds on.
 
 Adapted from the OWASP Logging Vocabulary cheat sheet. Use these event names so logs can be searched and alerted on across services. Extend with `<area>.<noun>.<verb/outcome>`.
 
@@ -353,12 +422,43 @@ Adapted from the OWASP Logging Vocabulary cheat sheet. Use these event names so 
 **Never log:** passwords, OTPs, tokens, session IDs (log a hash prefix if correlation is needed), full card/account numbers, CVV, national IDs, secrets, or unmasked prompts and model outputs containing personal data. Use the masking rule in the Environment Restrictions (`~/.claude/CLAUDE.md`). Enforce it with a scrubbing filter instead of relying on each call site:
 
 ```python
+import logging, traceback
+from collections.abc import Iterator
+
 SENSITIVE_KEYS = {"password", "otp", "token", "access_token", "refresh_token", "authorization", "card_number", "pan", "cvv", "secret"}
+
+# A database error's message repeats the row it failed on: SQLAlchemy's parameters, PostgreSQL's
+# "Key (email)=(…) already exists", SQL Server's "The duplicate key value is (…)".
+DATABASE_MODULES = {"sqlalchemy", "asyncpg", "psycopg", "pyodbc", "aioodbc", "sqlite3"}
+
+class RedactedError(Exception):
+    """Stands in for an exception whose message can't be logged: same type name, SQLSTATE and stack."""
+
+def _chain(exc: BaseException | None, seen: set[int]) -> Iterator[BaseException]:
+    """What caused the exception, the members of an ExceptionGroup, then the exception itself."""
+    if exc is None or id(exc) in seen:
+        return
+    seen.add(id(exc))
+    for other in (exc.__cause__, exc.__context__, *getattr(exc, "exceptions", ())):
+        yield from _chain(other, seen)
+    yield exc
+
+def _redact(errors: list[BaseException]) -> RedactedError | None:
+    redacted = None
+    for e in errors:   # every link, not only the database's: a wrapper's message often quotes the one below
+        sqlstate = getattr(e, "sqlstate", None)
+        link = RedactedError(f"{type(e).__module__}.{type(e).__qualname__}" + (f" (SQLSTATE {sqlstate})" if sqlstate else ""))
+        link.__cause__, redacted = redacted, link.with_traceback(e.__traceback__)
+    return redacted
 
 class ScrubFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         for key in SENSITIVE_KEYS & record.__dict__.keys():
             setattr(record, key, "***")
+        errors = list(_chain(record.exc_info[1], set())) if record.exc_info else []
+        if any(type(e).__module__.split(".")[0] in DATABASE_MODULES for e in errors):
+            redacted = _redact(errors)
+            record.exc_info, record.exc_text = (RedactedError, redacted, redacted.__traceback__), None
         return True
 ```
 
@@ -366,6 +466,7 @@ class ScrubFilter(logging.Filter):
 - Ad-hoc event names for security events instead of the vocabulary
 - A security event logged without `request_id`
 - No scrubbing filter or processor configured on the root logger/pipeline
+- A database exception logged with its message or bound parameters
 
 ---
 
